@@ -45,6 +45,98 @@ describe('RouterErrorSender', function () {
         'application/json; charset=utf-8',
       );
     });
+
+    it('should use a status message when the error has no message', async function () {
+      const error = new Error();
+      error.statusCode = 404;
+      const req = createRequestMock();
+      const res = createResponseMock();
+      const S = new RouterErrorSender();
+      S.send(req, res, error);
+      const json = await res.getBody();
+      const data = JSON.parse(json);
+      expect(data).to.be.eql({error: {message: 'Not Found'}});
+      expect(res.statusCode).to.be.eq(404);
+    });
+
+    it('should use the stringified status code for unknown statuses', async function () {
+      const error = new Error();
+      error.statusCode = 599;
+      const req = createRequestMock();
+      const res = createResponseMock();
+      const S = new RouterErrorSender();
+      S.send(req, res, error);
+      const json = await res.getBody();
+      const data = JSON.parse(json);
+      expect(data).to.be.eql({error: {message: '599'}});
+      expect(res.statusCode).to.be.eq(599);
+    });
+
+    it('should use 500 when the error status code is not a number', async function () {
+      const error = new Error();
+      error.statusCode = 'NaN';
+      const req = createRequestMock();
+      const res = createResponseMock();
+      const S = new RouterErrorSender();
+      S.send(req, res, error);
+      const json = await res.getBody();
+      const data = JSON.parse(json);
+      expect(data).to.be.eql({error: {message: 'Internal Server Error'}});
+      expect(res.statusCode).to.be.eq(500);
+    });
+
+    it('should use 500 when the error status code is out of range', async function () {
+      const error = new Error();
+      error.statusCode = 99;
+      const req = createRequestMock();
+      const res = createResponseMock();
+      const S = new RouterErrorSender();
+      S.send(req, res, error);
+      expect(res.statusCode).to.be.eq(500);
+    });
+
+    it('should send a message-only body when the error body has circular references', async function () {
+      const error = HttpErrors.Unauthorized();
+      error.details = {};
+      error.details.self = error.details;
+      const req = createRequestMock();
+      const res = createResponseMock();
+      const S = new RouterErrorSender();
+      S.send(req, res, error);
+      const json = await res.getBody();
+      const data = JSON.parse(json);
+      expect(data).to.be.eql({error: {message: 'Unauthorized'}});
+      expect(res.statusCode).to.be.eq(401);
+      expect(res.getHeader('Content-Type')).to.be.eq(
+        'application/json; charset=utf-8',
+      );
+    });
+
+    it('should send a message-only body when the error body has BigInt values', async function () {
+      const error = new Error('Something went wrong');
+      error.code = 100n;
+      const req = createRequestMock();
+      const res = createResponseMock();
+      const S = new RouterErrorSender();
+      S.send(req, res, error);
+      const json = await res.getBody();
+      const data = JSON.parse(json);
+      expect(data).to.be.eql({error: {message: 'Something went wrong'}});
+      expect(res.statusCode).to.be.eq(500);
+    });
+
+    it('should accept a numeric string as the error status code', async function () {
+      const error = new Error();
+      error.statusCode = '404';
+      const req = createRequestMock();
+      const res = createResponseMock();
+      const S = new RouterErrorSender();
+      S.send(req, res, error);
+      const json = await res.getBody();
+      const data = JSON.parse(json);
+      expect(data).to.be.eql({error: {message: 'Not Found'}});
+      expect(res.statusCode).to.be.eq(404);
+    });
   });
 
   describe('send404', function () {

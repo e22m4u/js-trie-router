@@ -337,6 +337,28 @@ describe('TrieRouter', function () {
       });
     });
 
+    it('should send an error response for a non-serializable error instead of throwing', async function () {
+      const router = new TrieRouter();
+      router.defineRoute({
+        method: HttpMethod.GET,
+        path: ROOT_PATH,
+        handler() {
+          const error = new Error('Something went wrong');
+          error.details = {};
+          error.details.self = error.details;
+          throw error;
+        },
+      });
+      const req = createRequestMock();
+      const res = createResponseMock();
+      await router.handleRequest(req, res);
+      const body = await res.getBody();
+      expect(res.statusCode).to.be.eq(500);
+      expect(JSON.parse(body)).to.be.eql({
+        error: {message: 'Something went wrong'},
+      });
+    });
+
     it('should execute global and route hooks in the exact correct order', async function () {
       const router = new TrieRouter();
       const order = [];

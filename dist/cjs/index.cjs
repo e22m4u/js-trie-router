@@ -2460,8 +2460,17 @@ var RouterDataSender = class extends DebuggableService {
 };
 
 // src/senders/router-error-sender.js
-var import_statuses = __toESM(require("statuses"), 1);
+var import_statuses = require("statuses");
 var EXPOSED_ERROR_PROPERTIES = ["code", "details"];
+function normalizeStatusCode(value, defaultValue) {
+  const statusCode = Number(value);
+  return Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 999 ? statusCode : defaultValue;
+}
+__name(normalizeStatusCode, "normalizeStatusCode");
+function getStatusMessage(statusCode) {
+  return import_statuses.message[statusCode] ?? String(statusCode);
+}
+__name(getStatusMessage, "getStatusMessage");
 var RouterErrorSender = class extends DebuggableService {
   static {
     __name(this, "RouterErrorSender");
@@ -2484,21 +2493,34 @@ var RouterErrorSender = class extends DebuggableService {
         safeError = { message: String(error) };
       }
     }
-    const statusCode = error.statusCode || error.status || 500;
+    const statusCode = normalizeStatusCode(
+      error.statusCode || error.status,
+      500
+    );
     const body = { error: {} };
     if (safeError.message && typeof safeError.message === "string") {
       body.error.message = safeError.message;
     } else {
-      body.error.message = (0, import_statuses.default)(statusCode);
+      body.error.message = getStatusMessage(statusCode);
     }
     EXPOSED_ERROR_PROPERTIES.forEach((name) => {
       if (name in safeError) {
         body.error[name] = safeError[name];
       }
     });
+    let payload;
+    try {
+      payload = JSON.stringify(body, null, 2);
+    } catch (error2) {
+      debug(
+        "The error body cannot be serialized (%s), the message-only body has been sent.",
+        error2 instanceof Error ? error2.message : String(error2)
+      );
+      payload = JSON.stringify({ error: { message: body.error.message } }, null, 2);
+    }
     response.statusCode = statusCode;
     response.setHeader("Content-Type", "application/json; charset=utf-8");
-    response.end(JSON.stringify(body, null, 2), "utf-8");
+    response.end(payload, "utf-8");
     debug(
       "%s error has been sent for the request %s %v.",
       statusCode,

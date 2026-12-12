@@ -1,4 +1,4 @@
-import getStatusMessage from 'statuses';
+import {message as statusMessages} from 'statuses';
 import {getRequestPathname} from '../utils/index.js';
 import {DebuggableService} from '../debuggable-service.js';
 
@@ -8,6 +8,33 @@ import {DebuggableService} from '../debuggable-service.js';
  * @type {string[]}
  */
 export const EXPOSED_ERROR_PROPERTIES = ['code', 'details'];
+
+/**
+ * Normalizes the given value to a valid HTTP status code.
+ * Returns the default value when the given one cannot be
+ * used as an HTTP status code.
+ *
+ * @param {*} value
+ * @param {number} defaultValue
+ * @returns {number}
+ */
+function normalizeStatusCode(value, defaultValue) {
+  const statusCode = Number(value);
+  return Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 999
+    ? statusCode
+    : defaultValue;
+}
+
+/**
+ * Returns a message for the given HTTP status code.
+ * Unknown codes are represented by their string value.
+ *
+ * @param {number} statusCode
+ * @returns {string}
+ */
+function getStatusMessage(statusCode) {
+  return statusMessages[statusCode] ?? String(statusCode);
+}
 
 /**
  * Router error sender.
@@ -31,7 +58,10 @@ export class RouterErrorSender extends DebuggableService {
         safeError = {message: String(error)};
       }
     }
-    const statusCode = error.statusCode || error.status || 500;
+    const statusCode = normalizeStatusCode(
+      error.statusCode || error.status,
+      500,
+    );
     const body = {error: {}};
     if (safeError.message && typeof safeError.message === 'string') {
       body.error.message = safeError.message;
@@ -43,9 +73,24 @@ export class RouterErrorSender extends DebuggableService {
         body.error[name] = safeError[name];
       }
     });
+    // тело ошибки может содержать данные, которые невозможно
+    // сериализовать (циклические ссылки, значения BigInt и т.п.),
+    // в таком случае отправляется ответ только с сообщением,
+    // чтобы исключение не прервало отправку ответа клиенту
+    let payload;
+    try {
+      payload = JSON.stringify(body, null, 2);
+    } catch (error) {
+      debug(
+        'The error body cannot be serialized (%s), ' +
+          'the message-only body has been sent.',
+        error instanceof Error ? error.message : String(error),
+      );
+      payload = JSON.stringify({error: {message: body.error.message}}, null, 2);
+    }
     response.statusCode = statusCode;
     response.setHeader('Content-Type', 'application/json; charset=utf-8');
-    response.end(JSON.stringify(body, null, 2), 'utf-8');
+    response.end(payload, 'utf-8');
     debug(
       '%s error has been sent for the request %s %v.',
       statusCode,
