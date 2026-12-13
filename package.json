@@ -44,8 +44,7 @@
     "@e22m4u/js-path-trie": "~0.3.0",
     "@e22m4u/js-service": "~0.6.3",
     "debug": "~4.4.3",
-    "http-errors": "~2.0.1",
-    "statuses": "~3.0.0"
+    "http-errors": "~2.0.1"
   },
   "devDependencies": {
     "@commitlint/cli": "~21.3.0",

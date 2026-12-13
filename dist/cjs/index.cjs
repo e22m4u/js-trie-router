@@ -2460,15 +2460,25 @@ var RouterDataSender = class extends DebuggableService {
 };
 
 // src/senders/router-error-sender.js
-var import_statuses = require("statuses");
+var import_node_http = require("node:http");
+var import_js_format22 = require("@e22m4u/js-format");
 var EXPOSED_ERROR_PROPERTIES = ["code", "details"];
-function normalizeStatusCode(value, defaultValue) {
+function getStatusCode(value, defaultValue) {
+  if (value === void 0 || value === null) {
+    return defaultValue;
+  }
   const statusCode = Number(value);
-  return Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 999 ? statusCode : defaultValue;
+  if (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 999) {
+    throw new import_js_format22.InvalidArgumentError(
+      'Property "statusCode" must be an Integer from 100 to 999, but %v was given.',
+      value
+    );
+  }
+  return statusCode;
 }
-__name(normalizeStatusCode, "normalizeStatusCode");
+__name(getStatusCode, "getStatusCode");
 function getStatusMessage(statusCode) {
-  return import_statuses.message[statusCode] ?? String(statusCode);
+  return import_node_http.STATUS_CODES[statusCode] ?? String(statusCode);
 }
 __name(getStatusMessage, "getStatusMessage");
 var RouterErrorSender = class extends DebuggableService {
@@ -2493,21 +2503,36 @@ var RouterErrorSender = class extends DebuggableService {
         safeError = { message: String(error) };
       }
     }
-    const statusCode = normalizeStatusCode(
-      error.statusCode || error.status,
-      500
-    );
-    const body = { error: {} };
-    if (safeError.message && typeof safeError.message === "string") {
-      body.error.message = safeError.message;
-    } else {
-      body.error.message = getStatusMessage(statusCode);
+    let statusCode;
+    let statusCodeError;
+    try {
+      statusCode = getStatusCode(safeError.statusCode ?? safeError.status, 500);
+    } catch (caughtError) {
+      statusCode = 500;
+      statusCodeError = caughtError;
     }
-    EXPOSED_ERROR_PROPERTIES.forEach((name) => {
-      if (name in safeError) {
-        body.error[name] = safeError[name];
+    if (statusCodeError) {
+      debug(
+        "The error status code is invalid (%s), the 500 response with the violation text has been sent.",
+        statusCodeError.message
+      );
+    }
+    const body = { error: {} };
+    if (statusCodeError) {
+      body.error.message = statusCodeError.message;
+    } else {
+      const errorMessage = typeof safeError.message === "string" ? safeError.message : "";
+      if (errorMessage) {
+        body.error.message = errorMessage;
+      } else {
+        body.error.message = getStatusMessage(statusCode);
       }
-    });
+      EXPOSED_ERROR_PROPERTIES.forEach((name) => {
+        if (name in safeError) {
+          body.error[name] = safeError[name];
+        }
+      });
+    }
     let payload;
     try {
       payload = JSON.stringify(body, null, 2);
@@ -2734,7 +2759,22 @@ var TrieRouter = class extends DebuggableService {
         }
       }
     } catch (error) {
-      this.getService(RouterErrorSender).send(request, response, error);
+      if (isResponseSent(response)) {
+        debug(
+          "Error has been thrown after the response has been sent: %s",
+          error instanceof Error ? error.message : String(error)
+        );
+        return;
+      }
+      const errorSender = this.getService(RouterErrorSender);
+      try {
+        errorSender.send(request, response, error);
+      } catch (sendError) {
+        console.error("The error response cannot be sent:", sendError);
+        if (!isResponseSent(response) && typeof response.destroy === "function") {
+          response.destroy();
+        }
+      }
       return;
     }
   }

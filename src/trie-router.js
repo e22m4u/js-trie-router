@@ -269,7 +269,36 @@ export class TrieRouter extends DebuggableService {
         }
       }
     } catch (error) {
-      this.getService(RouterErrorSender).send(request, response, error);
+      // если ответ уже отправлен, то ошибка не может быть
+      // передана клиенту, поэтому она только логируется
+      if (isResponseSent(response)) {
+        debug(
+          'Error has been thrown after the response has been sent: %s',
+          error instanceof Error ? error.message : String(error),
+        );
+        return;
+      }
+      // отправка ошибки клиенту является последним рубежом
+      // обработки запроса, поэтому исключение из отправщика
+      // не должно прерывать обработку и ронять процесс
+      const errorSender = this.getService(RouterErrorSender);
+      try {
+        errorSender.send(request, response, error);
+      } catch (sendError) {
+        // сбой отправщика не связан с данными запроса, поэтому
+        // его причина выводится в консоль, иначе она останется
+        // незамеченной
+        console.error('The error response cannot be sent:', sendError);
+        // если ответ так и не был отправлен, то соединение
+        // обрывается, иначе клиент будет ожидать ответа
+        // до собственного таймаута и не узнает о сбое сервера
+        if (
+          !isResponseSent(response) &&
+          typeof response.destroy === 'function'
+        ) {
+          response.destroy();
+        }
+      }
       return;
     }
   }

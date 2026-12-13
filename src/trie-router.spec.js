@@ -11,6 +11,40 @@ import {RouterHookRegistry, RouterHookType} from './hooks/index.js';
 import {RouterDataSender, RouterErrorSender} from './senders/index.js';
 import {createRequestMock, createResponseMock} from './utils/index.js';
 
+/**
+ * Stub console.error calls.
+ *
+ * @returns {object}
+ */
+function stubConsoleError() {
+  const originalError = console.error;
+  const calls = [];
+  console.error = (...args) => calls.push(args);
+  return {
+    calls,
+    restore() {
+      console.error = originalError;
+    },
+  };
+}
+
+/**
+ * Stub the response destroy method.
+ *
+ * @param {object} response
+ * @returns {*[][]}
+ */
+function stubResponseDestroy(response) {
+  const calls = [];
+  Object.defineProperty(response, 'destroy', {
+    configurable: true,
+    value(...args) {
+      calls.push(args);
+    },
+  });
+  return calls;
+}
+
 describe('TrieRouter', function () {
   describe('constructor', function () {
     it('should create an instance without arguments', function () {
@@ -357,6 +391,196 @@ describe('TrieRouter', function () {
       expect(JSON.parse(body)).to.be.eql({
         error: {message: 'Something went wrong'},
       });
+    });
+
+    it('should not use RouterErrorSender when the response has already been sent', async function () {
+      const router = new TrieRouter();
+      let errorSenderCalled = false;
+      router.defineRoute({
+        method: HttpMethod.GET,
+        path: ROOT_PATH,
+        handler(ctx) {
+          ctx.response.setHeader('Content-Type', 'text/plain');
+          ctx.response.end('OK');
+          throw new Error('Something went wrong after the response sent');
+        },
+      });
+      const req = createRequestMock();
+      const res = createResponseMock();
+      router.setService(RouterErrorSender, {
+        send() {
+          errorSenderCalled = true;
+        },
+      });
+      await router.handleRequest(req, res);
+      const body = await res.getBody();
+      expect(errorSenderCalled).to.be.false;
+      expect(res.statusCode).to.be.eq(200);
+      expect(body).to.be.eq('OK');
+    });
+
+    it('should not use RouterErrorSender when the async handler rejects after the response sent', async function () {
+      const router = new TrieRouter();
+      let errorSenderCalled = false;
+      router.defineRoute({
+        method: HttpMethod.GET,
+        path: ROOT_PATH,
+        async handler(ctx) {
+          ctx.response.setHeader('Content-Type', 'text/plain');
+          ctx.response.end('OK');
+          await new Promise(resolve => setTimeout(resolve, 10));
+          throw new Error('Something went wrong after the response sent');
+        },
+      });
+      const req = createRequestMock();
+      const res = createResponseMock();
+      router.setService(RouterErrorSender, {
+        send() {
+          errorSenderCalled = true;
+        },
+      });
+      await router.handleRequest(req, res);
+      const body = await res.getBody();
+      expect(errorSenderCalled).to.be.false;
+      expect(res.statusCode).to.be.eq(200);
+      expect(body).to.be.eq('OK');
+    });
+
+    it('should not throw when RouterErrorSender fails to send the response', async function () {
+      const router = new TrieRouter();
+      router.defineRoute({
+        method: HttpMethod.GET,
+        path: ROOT_PATH,
+        handler() {
+          throw new Error('Something went wrong');
+        },
+      });
+      const req = createRequestMock();
+      const res = createResponseMock();
+      const sendError = new Error('Error response cannot be sent');
+      router.setService(RouterErrorSender, {
+        send() {
+          throw sendError;
+        },
+      });
+      const destroyCalls = stubResponseDestroy(res);
+      const consoleStub = stubConsoleError();
+      try {
+        await router.handleRequest(req, res);
+      } finally {
+        consoleStub.restore();
+      }
+      expect(res.headersSent).to.be.false;
+      expect(destroyCalls).to.have.lengthOf(1);
+      expect(consoleStub.calls).to.have.lengthOf(1);
+      expect(consoleStub.calls[0][0]).to.be.eq(
+        'The error response cannot be sent:',
+      );
+      expect(consoleStub.calls[0][1]).to.be.eq(sendError);
+    });
+
+    it('should not throw when the error response cannot be written', async function () {
+      const router = new TrieRouter();
+      router.defineRoute({
+        method: HttpMethod.GET,
+        path: ROOT_PATH,
+        handler() {
+          throw new Error('Something went wrong');
+        },
+      });
+      const req = createRequestMock();
+      const res = createResponseMock();
+      Object.defineProperty(res, 'setHeader', {
+        configurable: true,
+        value() {
+          throw new Error('Headers are not writable');
+        },
+      });
+      const destroyCalls = stubResponseDestroy(res);
+      const consoleStub = stubConsoleError();
+      try {
+        await router.handleRequest(req, res);
+      } finally {
+        consoleStub.restore();
+      }
+      expect(res.headersSent).to.be.false;
+      expect(destroyCalls).to.have.lengthOf(1);
+      expect(consoleStub.calls).to.have.lengthOf(1);
+    });
+
+    it('should not destroy the response when it has been sent', async function () {
+      const router = new TrieRouter();
+      router.defineRoute({
+        method: HttpMethod.GET,
+        path: ROOT_PATH,
+        handler() {
+          throw new Error('Something went wrong');
+        },
+      });
+      const req = createRequestMock();
+      const res = createResponseMock();
+      router.setService(RouterErrorSender, {
+        send(request, response) {
+          response._headersSent = true;
+          throw new Error('Error has been thrown after the response');
+        },
+      });
+      const destroyCalls = stubResponseDestroy(res);
+      const consoleStub = stubConsoleError();
+      try {
+        await router.handleRequest(req, res);
+      } finally {
+        consoleStub.restore();
+      }
+      expect(res.headersSent).to.be.true;
+      expect(destroyCalls).to.have.lengthOf(0);
+      expect(consoleStub.calls).to.have.lengthOf(1);
+    });
+
+    it('should send a 500 response with the violation text when the error status code is invalid', async function () {
+      const router = new TrieRouter();
+      router.defineRoute({
+        method: HttpMethod.GET,
+        path: ROOT_PATH,
+        handler() {
+          const error = new Error('Something went wrong');
+          error.statusCode = 1000;
+          throw error;
+        },
+      });
+      const req = createRequestMock();
+      const res = createResponseMock();
+      await router.handleRequest(req, res);
+      const body = await res.getBody();
+      expect(res.statusCode).to.be.eq(500);
+      expect(JSON.parse(body)).to.be.eql({
+        error: {
+          message:
+            'Property "statusCode" must be an Integer from 100 to 999, ' +
+            'but 1000 was given.',
+        },
+      });
+    });
+
+    it('should send a 500 response when the thrown value is not an object', async function () {
+      for (const thrown of [null, undefined]) {
+        const router = new TrieRouter();
+        router.defineRoute({
+          method: HttpMethod.GET,
+          path: ROOT_PATH,
+          handler() {
+            throw thrown;
+          },
+        });
+        const req = createRequestMock();
+        const res = createResponseMock();
+        await router.handleRequest(req, res);
+        const body = await res.getBody();
+        expect(res.statusCode).to.be.eq(500);
+        expect(JSON.parse(body)).to.be.eql({
+          error: {message: 'Internal Server Error'},
+        });
+      }
     });
 
     it('should execute global and route hooks in the exact correct order', async function () {

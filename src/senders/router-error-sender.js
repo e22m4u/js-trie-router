@@ -1,5 +1,6 @@
-import {message as statusMessages} from 'statuses';
+import {STATUS_CODES} from 'node:http';
 import {getRequestPathname} from '../utils/index.js';
+import {InvalidArgumentError} from '@e22m4u/js-format';
 import {DebuggableService} from '../debuggable-service.js';
 
 /**
@@ -10,30 +11,42 @@ import {DebuggableService} from '../debuggable-service.js';
 export const EXPOSED_ERROR_PROPERTIES = ['code', 'details'];
 
 /**
- * Normalizes the given value to a valid HTTP status code.
- * Returns the default value when the given one cannot be
- * used as an HTTP status code.
+ * Отсутствие кода статуса означает использование значения
+ * по умолчанию, а некорректный код статуса приводит
+ * к исключению (см. метод send), чтобы ошибка приложения
+ * не была скрыта подменой статуса ответа.
  *
  * @param {*} value
  * @param {number} defaultValue
  * @returns {number}
  */
-function normalizeStatusCode(value, defaultValue) {
+function getStatusCode(value, defaultValue) {
+  if (value === undefined || value === null) {
+    return defaultValue;
+  }
   const statusCode = Number(value);
-  return Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 999
-    ? statusCode
-    : defaultValue;
+  if (!Number.isInteger(statusCode) || statusCode < 100 || statusCode > 999) {
+    throw new InvalidArgumentError(
+      'Property "statusCode" must be an Integer from 100 to 999, ' +
+        'but %v was given.',
+      value,
+    );
+  }
+  return statusCode;
 }
 
 /**
- * Returns a message for the given HTTP status code.
- * Unknown codes are represented by their string value.
+ * Тексты статусов берутся из встроенного словаря Node.js.
+ * Он совпадает со словарем пакета "statuses" версии 2,
+ * который используется пакетом "http-errors" для
+ * автозаполнения сообщения ошибки, поэтому сообщение
+ * по умолчанию и автозаполненное сообщение совпадают.
  *
  * @param {number} statusCode
  * @returns {string}
  */
 function getStatusMessage(statusCode) {
-  return statusMessages[statusCode] ?? String(statusCode);
+  return STATUS_CODES[statusCode] ?? String(statusCode);
 }
 
 /**
@@ -58,21 +71,48 @@ export class RouterErrorSender extends DebuggableService {
         safeError = {message: String(error)};
       }
     }
-    const statusCode = normalizeStatusCode(
-      error.statusCode || error.status,
-      500,
-    );
-    const body = {error: {}};
-    if (safeError.message && typeof safeError.message === 'string') {
-      body.error.message = safeError.message;
-    } else {
-      body.error.message = getStatusMessage(statusCode);
+    // некорректный код статуса ошибки не должен скрывать причину
+    // за абстрактным "Internal Server Error", поэтому клиенту
+    // отправляется 500 с текстом допущенного нарушения
+    let statusCode;
+    let statusCodeError;
+    try {
+      statusCode = getStatusCode(safeError.statusCode ?? safeError.status, 500);
+    } catch (caughtError) {
+      statusCode = 500;
+      statusCodeError = caughtError;
     }
-    EXPOSED_ERROR_PROPERTIES.forEach(name => {
-      if (name in safeError) {
-        body.error[name] = safeError[name];
+    if (statusCodeError) {
+      debug(
+        'The error status code is invalid (%s), the 500 response ' +
+          'with the violation text has been sent.',
+        statusCodeError.message,
+      );
+    }
+    const body = {error: {}};
+    // если код статуса некорректен, то сообщением ответа
+    // становится текст нарушения (он указывает разработчику
+    // на причину), а свойства исходной ошибки не передаются,
+    // так как ответ описывает не саму ошибку, а нарушение
+    // в ее структуре
+    if (statusCodeError) {
+      body.error.message = statusCodeError.message;
+    } else {
+      const errorMessage =
+        typeof safeError.message === 'string' ? safeError.message : '';
+      if (errorMessage) {
+        body.error.message = errorMessage;
+      } else {
+        body.error.message = getStatusMessage(statusCode);
       }
-    });
+      // свойства исходной ошибки передаются клиенту, только если
+      // ответ описывает саму ошибку, а не нарушение в ее структуре
+      EXPOSED_ERROR_PROPERTIES.forEach(name => {
+        if (name in safeError) {
+          body.error[name] = safeError[name];
+        }
+      });
+    }
     // тело ошибки может содержать данные, которые невозможно
     // сериализовать (циклические ссылки, значения BigInt и т.п.),
     // в таком случае отправляется ответ только с сообщением,
